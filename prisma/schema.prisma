@@ -1,0 +1,131 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ParticipantRole {
+  ADMIN
+  MEMBER
+}
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  username  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Conversations the user participates in
+  participations ConversationParticipant[]
+
+  // Messages sent by the user
+  sentMessages Message[] @relation("MessageSender")
+
+  // Messages received by the user
+  messageStatuses MessageStatus[] @relation("MessageRecipient")
+
+  // Direct conversations where this user is user A or user B
+  directConversationsA Conversation[] @relation("DirectUserA")
+  directConversationsB Conversation[] @relation("DirectUserB")
+}
+
+model Conversation {
+  id   String           @id @default(uuid()) @db.Uuid
+  type ConversationType
+  name String?
+
+  // Used to allocate sequential message numbers
+  lastMessageSequence Int @default(0)
+
+  // Used to enforce one direct conversation per user pair
+  // Both are null for group conversations
+  directUserAId String? @db.Uuid
+  directUserBId String? @db.Uuid
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  directUserA User? @relation("DirectUserA", fields: [directUserAId], references: [id], onDelete: Restrict)
+
+  directUserB User? @relation("DirectUserB", fields: [directUserBId], references: [id], onDelete: Restrict)
+
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  // PostgreSQL allows multiple NULL pairs, which is what we want
+  // for group conversations.
+  @@unique([directUserAId, directUserBId])
+  @@index([type])
+}
+
+model ConversationParticipant {
+  id             String          @id @default(uuid()) @db.Uuid
+  conversationId String          @db.Uuid
+  userId         String          @db.Uuid
+  role           ParticipantRole @default(MEMBER)
+  joinedAt       DateTime        @default(now())
+  leftAt         DateTime?
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  // A user can only have one participant record per conversation.
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@index([conversationId, leftAt])
+}
+
+model Message {
+  id              String @id @default(uuid()) @db.Uuid
+  conversationId  String @db.Uuid
+  senderId        String @db.Uuid
+  clientMessageId String
+  sequenceNumber  Int
+  content         String
+
+  createdAt DateTime  @default(now())
+  editedAt  DateTime?
+  deletedAt DateTime?
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  sender User @relation("MessageSender", fields: [senderId], references: [id], onDelete: Restrict)
+
+  statuses MessageStatus[]
+
+  // Prevent duplicate messages when the client retries.
+  @@unique([senderId, clientMessageId])
+  // Every message in a conversation has a unique sequence number.
+  @@unique([conversationId, sequenceNumber])
+  // Useful for fetching conversation history in order.
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+}
+
+model MessageStatus {
+  id        String @id @default(uuid()) @db.Uuid
+  messageId String @db.Uuid
+  userId    String @db.Uuid
+
+  deliveredAt DateTime?
+  readAt      DateTime?
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  user User @relation("MessageRecipient", fields: [userId], references: [id], onDelete: Restrict)
+
+  // One status record per recipient per message.
+  @@unique([messageId, userId])
+  // Useful for finding pending deliveries and unread messages.
+  @@index([userId, deliveredAt])
+  @@index([userId, readAt])
+}
